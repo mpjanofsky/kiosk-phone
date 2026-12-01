@@ -64,6 +64,14 @@ for cap, pattern in uses.items():
         fails.append("capability '%s' is used but not declared in the manifest" % cap)
     if cap in declared and not used:
         fails.append("capability '%s' is declared but not used (request only what the plugin uses)" % cap)
+# face.recognition: getFaceRecognition, the face.recognition / face.arrival events; needs host.read and KS 2026.11.32.
+face_used = re.search(r'"(getFaceRecognition|face\.recognition|face\.arrival)"', code) is not None
+if face_used and "face.recognition" not in declared:
+    fails.append("face.recognition is used (getFaceRecognition / face.* events) but the capability is not declared")
+if "face.recognition" in declared and not face_used:
+    fails.append("capability 'face.recognition' is declared but not used")
+if "face.recognition" in declared and "host.read" not in declared:
+    fails.append("face.recognition needs host.read as well")
 host_used = re.search(r"\.(executeCommand|subscribe)\(", code) is not None
 host_declared = declared & {"host.read", "host.control"}
 if host_used and not host_declared:
@@ -103,6 +111,30 @@ if min_app is None:
     warns.append("manifest has no minAppVersion (Community Plugins requires it; set the oldest KS release the plugin works on)")
 elif not isinstance(min_app, str) or not re.fullmatch(r"[0-9]{4}\.(?:[1-9]|1[0-2])\.(?:0|[1-9][0-9]{0,3})", min_app):
     fails.append("manifest minAppVersion must be a KS release such as 2026.10.40 (got %r)" % (min_app,))
+
+# Setting types newer than 2026.10.40 need a matching minAppVersion (older KS reject the manifest).
+NEWER_TYPES = {"action": (2026, 10, 42)}
+def setting_types(items):
+    for it in items or []:
+        if isinstance(it, dict):
+            yield it.get("type")
+            if it.get("type") == "action" and it.get("default") != {}:
+                fails.append("action setting '%s' must default to {}" % it.get("key"))
+            yield from setting_types(it.get("fields"))
+def release_tuple(v):
+    return tuple(int(x) for x in v.split("."))
+if isinstance(min_app, str) and re.fullmatch(r"[0-9]{4}\.[0-9]+\.[0-9]+", min_app):
+    for t in sorted(set(setting_types(manifest.get("settings"))) & set(NEWER_TYPES)):
+        if release_tuple(min_app) < NEWER_TYPES[t]:
+            fails.append("setting type '%s' needs minAppVersion %s or later (got %s)" % (t, ".".join(map(str, NEWER_TYPES[t])), min_app))
+
+# Capabilities and calls that older KS refuse or throw on: the minAppVersion must cover them.
+if isinstance(min_app, str) and re.fullmatch(r"[0-9]{4}\.[0-9]+\.[0-9]+", min_app):
+    if "face.recognition" in declared and release_tuple(min_app) < (2026, 11, 32):
+        fails.append("face.recognition needs minAppVersion 2026.11.32 or later (older KS refuse the manifest; got %s)" % min_app)
+if re.search(r"\.dataDirectory\(", code):
+    warns.append("dataDirectory() (plugin storage) is in no KS release as of 2026.11.38: set minAppVersion to the release that has it "
+                 "(KS-FACTS), and catch UnsupportedOperationException")
 
 # README: size and the not-affiliated line.
 readme = ROOT / "README.md"
